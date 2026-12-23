@@ -205,9 +205,29 @@ class SkelMergeProperties(PropertyGroup):
         name="선택된 파츠 인덱스",
         default=0,
     )
+    show_step1: BoolProperty(
+        name="1단계 펼치기",
+        description="1단계 영역을 펼치거나 접습니다",
+        default=False,
+    )
+    show_step2: BoolProperty(
+        name="2단계 펼치기",
+        description="2단계 영역을 펼치거나 접습니다",
+        default=False,
+    )
+    show_step3: BoolProperty(
+        name="3단계 펼치기",
+        description="3단계 영역을 펼치거나 접습니다",
+        default=False,
+    )
+    show_part_details: BoolProperty(
+        name="선택 파츠 상세 설정",
+        description="선택한 파츠의 본 개수, 앵커 본, 연결 오브젝트 및 해시/리소스를 표시합니다",
+        default=False,
+    )
     show_advanced: BoolProperty(
-        name="고급 설정",
-        description="파츠 편집, 앵커 본, 해시/리소스, 백업 옵션을 표시합니다",
+        name="주입 설정",
+        description="대상 게임 및 원본 INI 백업 옵션을 표시합니다",
         default=False,
     )
     create_backup: BoolProperty(

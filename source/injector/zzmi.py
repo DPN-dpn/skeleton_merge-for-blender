@@ -69,7 +69,8 @@ def _detect_vertex_count_for_part(
             if buf_path.is_file():
                 return buf_path.stat().st_size // 40
 
-    return max(0, int(part.vertex_count))
+    # No Draw / VertexLimitRaise / Position.buf found in target INI -> empty (0-vertex) part
+    return 0
 
 
 def _strip_blend_stem(section_name: str) -> str:
@@ -109,7 +110,9 @@ def _resolve_part_sections(part: PartConfig, sections: List[IniSection]) -> None
                 blend_sec = sec
                 break
 
-    # Drop stale resource names that do not exist in the target INI
+    # Drop stale section/resource names that do not exist in the target INI
+    if blend_sec is None:
+        part.blend_section = ""
     if part.position_resource and find_section(sections, part.position_resource) is None:
         part.position_resource = ""
     if part.blend_resource and find_section(sections, part.blend_resource) is None:
@@ -192,9 +195,6 @@ class ZZMIGameAdapter(GameAdapter):
         if len(active_parts) < 2:
             raise ValueError("스켈레톤 병합에는 최소 2개 이상의 활성 파츠가 필요합니다.")
 
-        if create_backup:
-            backup_ini_file(ini_file)
-
         # Clean previous injection first so re-injection is 100% idempotent
         raw_text = read_ini_text(ini_file)
         clean_text = strip_injected_markers(raw_text)
@@ -239,6 +239,9 @@ class ZZMIGameAdapter(GameAdapter):
                 )
 
         config.recompute_offsets()
+
+        if create_backup:
+            backup_ini_file(ini_file)
 
         skinned_parts = [p for p in active_parts if p.vertex_count > 0]
         skinned_secondary_indices = [
@@ -290,6 +293,25 @@ class ZZMIGameAdapter(GameAdapter):
                     section_replacements[ib_sec.start_line] = self._transform_ib_section(
                         ib_sec, part
                     )
+
+        # 4b. Empty (0-vertex) parts: hide vanilla mesh by injecting `handling = skip` into their IB overrides
+        for part in active_parts:
+            if part.vertex_count > 0:
+                continue
+            stems_low = tuple({
+                _strip_blend_stem(part.blend_section).lower() if part.blend_section else part.name.lower(),
+                part.name.lower(),
+            })
+            sec_prefixes = tuple(f"textureoverride{s}" for s in stems_low if s)
+            for sec in sections:
+                if sec.start_line in section_replacements:
+                    continue
+                if not sec.name_lower.startswith(sec_prefixes):
+                    continue
+                if sec.name_lower.endswith(("texcoord", "vertexlimitraise", "blend")):
+                    continue
+                if sec.get_value("hash"):
+                    section_replacements[sec.start_line] = self._transform_empty_ib_section(sec)
 
         # 5. Position & Blend Resource sections (ensure format = R32_FLOAT for skinned parts)
         for part in skinned_parts:
@@ -454,6 +476,26 @@ class ZZMIGameAdapter(GameAdapter):
                     inserted = True
             out = out2
 
+        return out
+
+    def _transform_empty_ib_section(self, sec: IniSection) -> List[str]:
+        """Inject `handling = skip` into a 0-vertex part's IB override so vanilla mesh is hidden."""
+        if (sec.get_value("handling") or "").strip().lower() == "skip":
+            return list(sec.lines)
+
+        insert_after = 0
+        for idx, line in enumerate(sec.lines):
+            low = line.strip().lower()
+            if low.startswith(("hash", "match_first_index", "match_index_count", "match_priority")):
+                insert_after = idx
+
+        out: List[str] = []
+        for idx, line in enumerate(sec.lines):
+            out.append(line)
+            if idx == insert_after:
+                out.append(INLINE_BEGIN)
+                out.append("handling = skip")
+                out.append(INLINE_END)
         return out
 
     def _ensure_r32_float(self, sec: IniSection) -> List[str]:

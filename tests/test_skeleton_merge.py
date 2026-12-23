@@ -537,6 +537,88 @@ filename = CharLowerBlend.buf
             self.assertEqual(cfg.parts[1].blend_section, "TextureOverrideCharUpperBlend")
             self.assertEqual(cfg.parts[1].blend_hash, "2a724faf")
 
+    def test_empty_part_clears_stale_vertex_count_and_hides_vanilla_ib(self):
+        """Empty secondary part loaded with stale vertex_count/blend_section injects cleanly and skips vanilla IB."""
+        ini_body_only = """[TextureOverrideCharBodyBlend]
+hash = 347a0e9d
+handling = skip
+if DRAW_TYPE == 2 || DRAW_TYPE == 4
+\tvb1 = ResourceCharBodyTexcoord
+\tvb2 = ResourceCharBodyBlend
+\tchecktextureoverride = ib
+elif DRAW_TYPE == 1
+\tvb0 = ResourceCharBodyPosition
+\tvb2 = ResourceCharBodyBlend
+\tDraw = 8199, 0
+endif
+
+[TextureOverrideCharLegsA]
+hash = aa7ba2dc
+match_first_index = 0
+match_index_count = 13962
+Resource\\ZZMI\\Diffuse = ref ResourceCharLegsADiffuse
+run = CommandList\\ZZMI\\SetTextures
+
+[TextureOverrideCharBodyA]
+hash = 79679a10
+handling = skip
+ib = ResourceCharBodyAIB
+drawindexed = 14478, 0, 0
+
+[ResourceCharBodyPosition]
+type = Buffer
+stride = 40
+filename = CharBodyPosition.buf
+
+[ResourceCharBodyBlend]
+type = Buffer
+stride = 32
+filename = CharBodyBlend.buf
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            ini_path = Path(tmp) / "Char.ini"
+            ini_path.write_text(ini_body_only, encoding="utf-8")
+
+            # Simulate stale state loaded from an original unmerged mod INI
+            cfg = MergeConfig(
+                game="ZZMI",
+                parts=[
+                    PartConfig(
+                        name="CharBody",
+                        blend_hash="347a0e9d",
+                        bone_count=85,
+                        bone_offset=0,
+                        vertex_count=3075,
+                    ),
+                    PartConfig(
+                        name="CharLegs",
+                        blend_hash="deadbeef",
+                        bone_count=66,
+                        bone_offset=85,
+                        anchor_base_bone=7,
+                        anchor_self_bone=1,
+                        vertex_count=2413,
+                        blend_section="TextureOverrideCharLegsBlend",
+                        position_resource="ResourceCharLegsPosition",
+                        blend_resource="ResourceCharLegsBlend",
+                    ),
+                ],
+            )
+            adapter = get_adapter("ZZMI")
+            adapter.inject(ini_path, cfg, create_backup=False)
+            out = read_ini_text(ini_path)
+            self.assertIn("[TextureOverrideSkelMergeCapture_CharLegs]", out)
+            self.assertIn("hash = deadbeef", out)
+            # Vanilla Legs IB must now have `handling = skip` injected
+            legs_ib_block = out.split("[TextureOverrideCharLegsA]")[1].split("[TextureOverrideCharBodyA]")[0]
+            self.assertIn("handling = skip", legs_ib_block)
+
+            # Uninject restores original INI cleanly without `handling = skip` in CharLegsA
+            adapter.uninject(ini_path)
+            restored = read_ini_text(ini_path)
+            legs_ib_restored = restored.split("[TextureOverrideCharLegsA]")[1].split("[TextureOverrideCharBodyA]")[0]
+            self.assertNotIn("handling = skip", legs_ib_restored)
+
 
 if __name__ == "__main__":
     unittest.main()
