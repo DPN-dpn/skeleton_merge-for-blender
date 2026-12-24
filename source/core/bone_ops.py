@@ -350,7 +350,9 @@ def _split_mixed_object_by_part(
 
         new_obj = obj.copy()
         new_obj.data = obj.data.copy()
-        new_obj.name = f"{obj.name}_{part_cfg.name}"
+        part_name = (part_cfg.name or "").strip() or f"Part{p_idx}"
+        new_obj.name = part_name
+        new_obj.data.name = part_name
 
         bm = bmesh.new()
         bm.from_mesh(new_obj.data)

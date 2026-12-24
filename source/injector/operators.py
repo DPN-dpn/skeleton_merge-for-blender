@@ -223,11 +223,15 @@ class SKEL_MERGE_OT_unmerge_blender_bones(Operator):
                 total_groups += remapped
             elif status == "split" and split_results:
                 src_cols = list(obj.users_collection) or [context.scene.collection]
-                for new_obj, _part_cfg, _r in split_results:
+                bpy.data.objects.remove(obj, do_unlink=True)
+                for new_obj, part_cfg, _r in split_results:
+                    part_name = (part_cfg.name or "").strip()
+                    if part_name:
+                        new_obj.name = part_name
+                        new_obj.data.name = part_name
                     for col in src_cols:
                         col.objects.link(new_obj)
                     created_objs.append(new_obj)
-                bpy.data.objects.remove(obj, do_unlink=True)
                 split_objs += 1
                 total_groups += remapped
             elif status == "mixed" and dom_part is not None:
