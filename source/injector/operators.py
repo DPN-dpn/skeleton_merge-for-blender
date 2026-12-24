@@ -8,6 +8,7 @@ from bpy.props import BoolProperty, EnumProperty, StringProperty
 from bpy.types import Operator
 
 from ..core.bone_ops import (
+    _estimate_anchor_from_shared_verts,
     auto_estimate_anchor_from_objects,
     auto_unmerge_object_bones,
     create_merged_weight_reference,
@@ -116,6 +117,7 @@ class SKEL_MERGE_OT_convert_to_merged(Operator):
     bl_idname = "skel_merge.convert_to_merged"
     bl_label = "선택 오브젝트 → 병합 본 변환"
     bl_description = "현재 선택한 메쉬 오브젝트들의 버텍스 그룹을 목록에서 고른 파츠의 병합 본 번호(+오프셋)로 변환합니다"
+    bl_options = {"REGISTER", "UNDO"}
 
     def execute(self, context):
         props = context.scene.skel_merge
@@ -157,13 +159,13 @@ class SKEL_MERGE_OT_convert_to_merged(Operator):
 class SKEL_MERGE_OT_unmerge_blender_bones(Operator):
     bl_idname = "skel_merge.unmerge_blender_bones"
     bl_label = "선택 오브젝트 → 원본 본 복원"
-    bl_description = "선택한 메쉬 오브젝트의 병합 본 번호를 각 파츠의 원본 본 번호(0~N-1)로 되돌립니다 (컬렉션은 건드리지 않음)"
+    bl_description = "선택한 메쉬 오브젝트의 병합 본 번호를 각 파츠의 원본 본 번호(0~N-1)로 되돌립니다"
+    bl_options = {"REGISTER", "UNDO"}
 
     def execute(self, context):
         props = context.scene.skel_merge
-        cfg = props.to_merge_config()
-        active_cfgs = cfg.active_parts
-        if len(active_cfgs) < 2:
+        active_items = [it for it in props.parts if it.enabled]
+        if len(active_items) < 2:
             self.report({"WARNING"}, "최소 2개 이상의 활성 파츠가 필요합니다.")
             return {"CANCELLED"}
 
@@ -172,31 +174,92 @@ class SKEL_MERGE_OT_unmerge_blender_bones(Operator):
             self.report({"WARNING"}, "원본 본으로 복원할 메쉬 오브젝트를 먼저 선택해 주세요.")
             return {"CANCELLED"}
 
+        # Auto-fill missing anchor_base_bone / anchor_self_bone from shared seam vertices
+        # (e.g. skeleton_merge.json only stores anchor_bone without anchor_base_bone)
+        base_item = active_items[0]
+        anchor_notes = []
+        for item in active_items[1:]:
+            base_invalid = (
+                item.anchor_base_bone == 0
+                or (base_item.bone_count > 0 and item.anchor_base_bone >= base_item.bone_count)
+            )
+            self_invalid = (
+                (item.anchor_base_bone == 0 and item.anchor_self_bone == 0)
+                or (item.bone_count > 0 and item.anchor_self_bone >= item.bone_count)
+            )
+            if base_invalid or self_invalid:
+                shared = _estimate_anchor_from_shared_verts(
+                    selected,
+                    base_bone_count=base_item.bone_count,
+                    part_bone_offset=item.bone_offset,
+                    part_bone_count=item.bone_count,
+                )
+                if shared is not None:
+                    if base_invalid:
+                        item.anchor_base_bone = shared[0]
+                    if self_invalid:
+                        item.anchor_self_bone = shared[1]
+                    anchor_notes.append(f"{item.name}({item.anchor_base_bone}↔{item.anchor_self_bone})")
+
+        cfg = props.to_merge_config()
+        active_cfgs = cfg.active_parts
+        split_mixed = bool(props.unmerge_split_mixed)
+
         restored_objs = 0
+        split_objs = 0
         total_groups = 0
         mixed_names = []
-        for obj in selected:
-            status, dom_part, remapped, foreign_cnt, _ = auto_unmerge_object_bones(
+        created_objs = []
+
+        for obj in list(selected):
+            status, dom_part, remapped, foreign_cnt, split_results = auto_unmerge_object_bones(
                 obj,
                 active_cfgs,
                 select_foreign_verts=True,
-                split_mixed=False,
+                split_mixed=split_mixed,
             )
             if status == "unmerged":
                 restored_objs += 1
                 total_groups += remapped
+            elif status == "split" and split_results:
+                src_cols = list(obj.users_collection) or [context.scene.collection]
+                for new_obj, _part_cfg, _r in split_results:
+                    for col in src_cols:
+                        col.objects.link(new_obj)
+                    created_objs.append(new_obj)
+                bpy.data.objects.remove(obj, do_unlink=True)
+                split_objs += 1
+                total_groups += remapped
             elif status == "mixed" and dom_part is not None:
                 mixed_names.append(f"{obj.name}({foreign_cnt}v)")
 
+        if created_objs:
+            for o in list(context.selected_objects):
+                o.select_set(False)
+            for new_obj in created_objs:
+                new_obj.select_set(True)
+            context.view_layer.objects.active = created_objs[0]
+
+        anchor_txt = f" [앵커 자동보정: {', '.join(anchor_notes)}]" if anchor_notes else ""
         if mixed_names:
             self.report(
                 {"WARNING"},
                 f"메쉬 {restored_objs}개 원본 복원(그룹 {total_groups}개). "
                 f"상·하체 혼합 메쉬 {len(mixed_names)}개는 유지(타 파츠 버텍스 선택됨): "
-                + ", ".join(mixed_names[:4]),
+                + ", ".join(mixed_names[:4])
+                + anchor_txt,
+            )
+        elif split_objs > 0:
+            self.report(
+                {"INFO"},
+                f"혼합 메쉬 {split_objs}개 자동 분리({len(created_objs)}개 생성) + "
+                f"단일 메쉬 {restored_objs}개 원본 본 복원 완료 (그룹 {total_groups}개 변환){anchor_txt}",
             )
         else:
-            self.report({"INFO"}, f"메쉬 {restored_objs}개 원본 본 복원 완료 (그룹 {total_groups}개 변환).")
+            self.report(
+                {"INFO"},
+                f"메쉬 {restored_objs}개 원본 본 복원 완료 (그룹 {total_groups}개 변환){anchor_txt}",
+            )
         return {"FINISHED"}
 
 
@@ -204,6 +267,7 @@ class SKEL_MERGE_OT_create_weight_ref(Operator):
     bl_idname = "skel_merge.create_weight_ref"
     bl_label = "웨이트 참조 바디 생성"
     bl_description = "선택한 하체·상체 메쉬들을 원본 유지한 채 복제·통합 본(0~N) 변환 후 1개 오브젝트로 합쳐 웨이트 전송 소스를 만듭니다"
+    bl_options = {"REGISTER", "UNDO"}
 
     def execute(self, context):
         props = context.scene.skel_merge
@@ -276,18 +340,19 @@ class SKEL_MERGE_OT_inject_ini(Operator):
                     )
                     if base_invalid or self_invalid:
                         part_meshes = collect_part_meshes(item)
-                        if part_meshes:
-                            b_bone, p_bone, _ = auto_estimate_anchor_from_objects(
+                        if part_meshes or base_meshes:
+                            b_bone, p_bone, method = auto_estimate_anchor_from_objects(
                                 base_meshes,
                                 part_meshes,
                                 base_bone_count=base_item.bone_count or None,
                                 part_bone_count=item.bone_count or None,
                                 part_bone_offset=item.bone_offset,
                             )
-                            if base_invalid:
-                                item.anchor_base_bone = b_bone
-                            if self_invalid:
-                                item.anchor_self_bone = p_bone
+                            if part_meshes or method == "shared_vert":
+                                if base_invalid:
+                                    item.anchor_base_bone = b_bone
+                                if self_invalid:
+                                    item.anchor_self_bone = p_bone
 
         cfg = props.to_merge_config()
         try:
@@ -461,7 +526,20 @@ class SKEL_MERGE_OT_estimate_anchors(Operator):
         for item in active_items[1:]:
             part_meshes = collect_part_meshes(item)
             if not part_meshes:
-                results.append(f"{item.name}: 미연결")
+                # Even if this part has no separate mesh (e.g. merged into base part),
+                # shared seam vertices inside base_meshes can still yield the exact anchor pair!
+                shared = _estimate_anchor_from_shared_verts(
+                    base_meshes,
+                    base_bone_count=base_item.bone_count,
+                    part_bone_offset=item.bone_offset,
+                    part_bone_count=item.bone_count,
+                )
+                if shared is not None:
+                    item.anchor_base_bone = shared[0]
+                    item.anchor_self_bone = shared[1]
+                    results.append(f"{item.name}({shared[0]}↔{shared[1]}, shared_vert)")
+                else:
+                    results.append(f"{item.name}: 미연결")
                 continue
             b_bone, p_bone, method = auto_estimate_anchor_from_objects(
                 base_meshes,

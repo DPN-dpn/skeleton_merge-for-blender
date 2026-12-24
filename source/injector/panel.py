@@ -300,10 +300,11 @@ class SKEL_MERGE_PT_main(Panel):
                 b2,
                 [
                     "일반 모드로 빼낼 메쉬 오브젝트들을 선택한 뒤 실행하세요.",
-                    "• 컬렉션 구조는 유지되고 본 번호만 원본(0~N)으로 복원",
-                    "• 상·하체 혼합 메쉬는 타 파츠 버텍스만 자동 선택됨",
+                    "• 단일 파츠: 컬렉션 유지, 본 번호만 원본(0~N)으로 복원",
+                    "• 혼합 메쉬: 자동 분리 체크 시 파츠별 분할 + 경계면 정리",
                 ],
             )
+            b2.prop(props, "unmerge_split_mixed")
             row_u = b2.row(align=True)
             row_u.scale_y = 1.3
             row_u.enabled = len(active_parts) >= 2

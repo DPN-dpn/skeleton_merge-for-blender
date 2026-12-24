@@ -235,6 +235,15 @@ class SkelMergeProperties(PropertyGroup):
         description="최초 주입 시 원본 .ini의 백업(.skelmerge.bak)을 자동 생성합니다",
         default=True,
     )
+    unmerge_split_mixed: BoolProperty(
+        name="혼합 메쉬 자동 분리",
+        description=(
+            "상·하체 본이 함께 쓰인 전신 메쉬를 파츠별 오브젝트로 자동 분리하고 "
+            "경계면 웨이트를 정리해 원본 본(0~N)으로 바로 복원합니다 "
+            "(해제 시 타 파츠 버텍스만 선택)"
+        ),
+        default=True,
+    )
 
     def to_merge_config(self) -> MergeConfig:
         parts = [item.to_part_config() for item in self.parts]

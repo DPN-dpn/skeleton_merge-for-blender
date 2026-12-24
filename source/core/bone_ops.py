@@ -231,7 +231,20 @@ def _clean_foreign_weights_and_remap(
             _merge_vertex_group_weights(obj, src_vg=vg, dst_vg=dst_vg)
             obj.vertex_groups.remove(vg)
 
-    # 2. Remove remaining out-of-range numeric groups
+    # 2. Track vertices that had numeric weights before removing foreign groups
+    had_numeric_weight = set()
+    if any(
+        (b := parse_numeric_vg_name(vg.name)) is not None and not (own_start <= b < own_end)
+        for vg in obj.vertex_groups
+    ):
+        all_num_indices = {
+            vg.index for vg in obj.vertex_groups if parse_numeric_vg_name(vg.name) is not None
+        }
+        for v in obj.data.vertices:
+            if any(g.group in all_num_indices and g.weight > 1e-6 for g in v.groups):
+                had_numeric_weight.add(v.index)
+
+    # Remove remaining out-of-range numeric groups
     removed_any = False
     for vg in list(obj.vertex_groups):
         b = parse_numeric_vg_name(vg.name)
@@ -239,18 +252,39 @@ def _clean_foreign_weights_and_remap(
             obj.vertex_groups.remove(vg)
             removed_any = True
 
-    # 3. Renormalize numeric weights if foreign weights were removed
+    # 3. Renormalize numeric weights if foreign weights were removed;
+    #    assign fallback anchor weight to any seam vertex left with 0 weight.
     if removed_any:
         numeric_vg_indices = {
             vg.index for vg in obj.vertex_groups if parse_numeric_vg_name(vg.name) is not None
         }
+        fallback_vg = None
+        active = [p for p in all_parts if p.enabled]
+        if len(active) >= 2:
+            if target_part is active[0]:
+                fb_bone = active[1].anchor_base_bone
+            else:
+                fb_bone = target_part.bone_offset + target_part.anchor_self_bone
+            fb_name = str(fb_bone)
+            fallback_vg = obj.vertex_groups.get(fb_name)
         for v in obj.data.vertices:
             pairs = [(g.group, g.weight) for g in v.groups if g.group in numeric_vg_indices and g.weight > 1e-6]
             total = sum(w for _, w in pairs)
-            if total > 1e-6 and abs(total - 1.0) > 1e-4:
-                inv = 1.0 / total
-                for g_idx, w in pairs:
-                    obj.vertex_groups[g_idx].add([v.index], w * inv, "REPLACE")
+            if total > 1e-6:
+                if abs(total - 1.0) > 1e-4:
+                    inv = 1.0 / total
+                    for g_idx, w in pairs:
+                        obj.vertex_groups[g_idx].add([v.index], w * inv, "REPLACE")
+            elif v.index in had_numeric_weight:
+                if fallback_vg is None and len(active) >= 2:
+                    fb_bone = (
+                        active[1].anchor_base_bone
+                        if target_part is active[0]
+                        else target_part.bone_offset + target_part.anchor_self_bone
+                    )
+                    fallback_vg = obj.vertex_groups.new(name=str(fb_bone))
+                if fallback_vg is not None:
+                    fallback_vg.add([v.index], 1.0, "REPLACE")
 
     if own_start == 0:
         return 0
@@ -264,26 +298,49 @@ def _split_mixed_object_by_part(
     active_parts: Sequence[PartConfig],
     vert_dom_part_idx: List[int],
     dominant_part_idx: int,
+    vert_part_sets: Optional[List[set]] = None,
 ) -> List[Tuple[bpy.types.Object, PartConfig, int]]:
-    """Split a mixed mesh object into one object per owning part using face majority assignment.
+    """Split a mixed mesh object into one object per owning part using seam-aware face assignment.
 
-    Face-based splitting guarantees zero missing waist quads along the seam.
+    Vertices carrying weights from 2+ parts lie on the shared boundary loop between parts.
+    Voting with pure (single-part) vertices first keeps every triangle touching the shared
+    seam loop on its true owning side, preserving the original smooth boundary edge loop
+    instead of zigzagging across triangulated seam strips.
     Returns list of `(new_obj, part_cfg, remapped_group_count)`.
     """
     mesh = obj.data
     part_face_indices: Dict[int, List[int]] = {}
 
     for poly in mesh.polygons:
-        votes: Dict[int, int] = {}
-        for vi in poly.vertices:
-            p_idx = vert_dom_part_idx[vi]
-            if p_idx >= 0:
-                votes[p_idx] = votes.get(p_idx, 0) + 1
-        if not votes:
-            chosen = dominant_part_idx
+        # Pass 1: vote using only pure (single-part) vertices so shared seam-loop
+        # vertices do not pull adjacent triangles across the boundary.
+        pure_votes: Dict[int, int] = {}
+        if vert_part_sets is not None:
+            for vi in poly.vertices:
+                ps = vert_part_sets[vi]
+                if len(ps) == 1:
+                    p_idx = next(iter(ps))
+                    pure_votes[p_idx] = pure_votes.get(p_idx, 0) + 1
+
+        if pure_votes:
+            chosen = max(
+                pure_votes.items(),
+                key=lambda kv: (kv[1], 1 if kv[0] == dominant_part_idx else 0),
+            )[0]
         else:
-            # Break ties toward dominant_part_idx
-            chosen = max(votes.items(), key=lambda kv: (kv[1], 1 if kv[0] == dominant_part_idx else 0))[0]
+            # Fallback: dominant-part vote across all vertices of the face
+            votes: Dict[int, int] = {}
+            for vi in poly.vertices:
+                p_idx = vert_dom_part_idx[vi]
+                if p_idx >= 0:
+                    votes[p_idx] = votes.get(p_idx, 0) + 1
+            if not votes:
+                chosen = dominant_part_idx
+            else:
+                chosen = max(
+                    votes.items(),
+                    key=lambda kv: (kv[1], 1 if kv[0] == dominant_part_idx else 0),
+                )[0]
         part_face_indices.setdefault(chosen, []).append(poly.index)
 
     created: List[Tuple[bpy.types.Object, PartConfig, int]] = []
@@ -350,19 +407,28 @@ def auto_unmerge_object_bones(
     if not vg_to_bone:
         return "empty", None, 0, 0, []
 
-    # Per-vertex dominant part classification
+    # Per-vertex dominant part classification + per-vertex active part set (for shared seam detection)
     n_verts = len(obj.data.vertices)
     vert_dom_part: List[int] = [-1] * n_verts
+    vert_part_sets: List[set] = [set() for _ in range(n_verts)]
     part_vert_counts: Dict[int, int] = {}
 
     for v in obj.data.vertices:
         best_bone = -1
         best_w = 0.0
+        pset = vert_part_sets[v.index]
         for g in v.groups:
             b = vg_to_bone.get(g.group)
-            if b is not None and g.weight > best_w:
+            if b is None:
+                continue
+            if g.weight > best_w:
                 best_w = g.weight
                 best_bone = b
+            if g.weight > 1e-4:
+                for p_idx, part in enumerate(active_parts):
+                    if part.bone_offset <= b < part.bone_offset + part.bone_count:
+                        pset.add(p_idx)
+                        break
         if best_bone >= 0 and best_w > 1e-6:
             for p_idx, part in enumerate(active_parts):
                 if part.bone_offset <= best_bone < part.bone_offset + part.bone_count:
@@ -388,7 +454,13 @@ def auto_unmerge_object_bones(
     ]
 
     if split_mixed:
-        split_results = _split_mixed_object_by_part(obj, active_parts, vert_dom_part, dom_p_idx)
+        split_results = _split_mixed_object_by_part(
+            obj,
+            active_parts,
+            vert_dom_part,
+            dom_p_idx,
+            vert_part_sets=vert_part_sets,
+        )
         return "split", dominant_part, sum(r for _, _, r in split_results), len(foreign_vert_indices), split_results
 
     if select_foreign_verts:
