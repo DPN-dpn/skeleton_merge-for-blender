@@ -65,7 +65,7 @@ XXMI(**ZZMI**) 모드에서 파츠별로 분리된 스켈레톤(예: `Lower 0~46
 
 ## 사용법
 
-> 📖 **전체 기능의 상세 단계별 안내는 [상세 사용 가이드 (docs/GUIDE.md)](docs/GUIDE.md)를 참고하세요.**
+> 📖 **기능별 상세 가이드**: [가이드 목차](docs/README.md) · [신규 병합](docs/new-merge.md) · [병합 수정](docs/edit-merge.md) · [일반 복원](docs/unmerge.md) · [고급 기능 & 트러블슈팅](docs/advanced-and-faq.md)
 
 ### 1. `신규 병합` 탭 — 일반 모드/원본 에셋에서 새로 병합하기
 
