@@ -7,7 +7,11 @@ from typing import Dict, List, Optional, Sequence, Tuple
 import bmesh
 import bpy
 
-from .bone_math import classify_object_part_weights, estimate_anchor_bone_pair
+from .bone_math import (
+    classify_object_part_weights,
+    estimate_anchor_bone_pair,
+    is_already_merged,
+)
 from .schema import PartConfig
 
 
@@ -96,18 +100,24 @@ def _merge_vertex_group_weights(
             dst_vg.add([v.index], min(1.0, dst_w + src_w), "REPLACE")
 
 
+def _object_is_already_merged(obj: bpy.types.Object, bone_offset: int, bone_count: int) -> bool:
+    """Return True if `obj`'s numeric vertex groups are already in merged bone space."""
+    if obj is None or obj.type != "MESH" or bone_offset <= 0:
+        return False
+    parsed = (parse_numeric_vg_name(vg.name) for vg in obj.vertex_groups)
+    return is_already_merged((i for i in parsed if i is not None), bone_offset, bone_count)
+
+
 def merge_part_object_bones(obj: bpy.types.Object, bone_offset: int, bone_count: int) -> int:
     """Shift a part object's local vertex groups [0, bone_count) by `+bone_offset`.
 
-    Skips objects that already contain numeric vertex groups `>= bone_offset`
-    to prevent accidental double-offsetting.
+    Skips objects whose numeric vertex groups are already in merged space
+    (see `is_already_merged`) to prevent accidental double-offsetting.
     """
     if obj is None or obj.type != "MESH" or bone_offset <= 0:
         return 0
-    for vg in obj.vertex_groups:
-        idx = parse_numeric_vg_name(vg.name)
-        if idx is not None and idx >= bone_offset:
-            return 0
+    if _object_is_already_merged(obj, bone_offset, bone_count):
+        return 0
     mapping = {i: i + bone_offset for i in range(max(0, bone_count))}
     return remap_object_vertex_groups(obj, mapping)
 
@@ -162,10 +172,11 @@ def create_merged_weight_reference(
         return ref_obj
 
     # Join duplicates into a single mesh object using a temporary override
-    prev_selected = list(context.selected_objects)
+    # Copies of selected objects can start out selected; join() deletes them, so never restore them.
+    prev_selected = [o for o in context.selected_objects if o not in duplicates]
     prev_active = context.view_layer.objects.active
     try:
-        for o in prev_selected:
+        for o in list(context.selected_objects):
             o.select_set(False)
         for d in duplicates:
             d.select_set(True)
@@ -587,14 +598,20 @@ def auto_estimate_anchor_from_objects(
 
     # 1. If meshes are already merged, same-vertex cross-part weight co-occurrence is exact!
     if base_bone_count and part_bone_count and part_bone_offset > 0:
-        shared = _estimate_anchor_from_shared_verts(
-            list(base_objs) + list(part_objs),
-            base_bone_count=base_bone_count,
-            part_bone_offset=part_bone_offset,
-            part_bone_count=part_bone_count,
-        )
-        if shared is not None:
-            return shared[0], shared[1], "shared_vert"
+        merged_candidates = [
+            obj
+            for obj in (list(base_objs) + list(part_objs))
+            if _object_is_already_merged(obj, part_bone_offset, part_bone_count)
+        ]
+        if merged_candidates:
+            shared = _estimate_anchor_from_shared_verts(
+                merged_candidates,
+                base_bone_count=base_bone_count,
+                part_bone_offset=part_bone_offset,
+                part_bone_count=part_bone_count,
+            )
+            if shared is not None:
+                return shared[0], shared[1], "shared_vert"
 
     base_verts: List[Tuple[float, float, float, int, float]] = []
     for obj in base_objs:
@@ -602,17 +619,13 @@ def auto_estimate_anchor_from_objects(
             extract_dominant_bone_verts(obj, bone_min=0, bone_max=base_bone_count, subtract_offset=0)
         )
 
-    # Check whether `part_objs` are already in merged bone space (`>= part_bone_offset`)
+    # Check whether `part_objs` are already in merged bone space
     part_is_merged = False
     if part_bone_offset > 0:
         for obj in part_objs:
-            if obj is not None and obj.type == "MESH":
-                if any(
-                    (b := parse_numeric_vg_name(vg.name)) is not None and b >= part_bone_offset
-                    for vg in obj.vertex_groups
-                ):
-                    part_is_merged = True
-                    break
+            if _object_is_already_merged(obj, part_bone_offset, part_bone_count or 0):
+                part_is_merged = True
+                break
 
     part_verts: List[Tuple[float, float, float, int, float]] = []
     for obj in part_objs:

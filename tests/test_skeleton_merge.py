@@ -12,6 +12,7 @@ from source.core.bone_math import (
     compute_bone_offsets,
     estimate_anchor_bone_pair,
     extract_part_match_tokens,
+    is_already_merged,
     names_match_merged_parts,
     read_max_bone_from_blend_buf,
 )
@@ -184,6 +185,19 @@ class TestSkeletonMerge(unittest.TestCase):
         ]
         b_bone, p_bone, method = estimate_anchor_bone_pair(base_verts, part_verts, seam_radius=0.03)
         self.assertEqual((b_bone, p_bone, method), (5, 4, "seam"))
+
+    def test_is_already_merged_with_overlapping_ranges(self):
+        # Lower(47) -> Upper(100): local 0~99 overlaps merged 47~146
+        self.assertFalse(is_already_merged(range(100), 47, 100))
+        self.assertTrue(is_already_merged(range(47, 147), 47, 100))
+        self.assertTrue(is_already_merged(range(147), 47, 100))
+        # Upper(100) -> Lower(47): ranges do not overlap
+        self.assertFalse(is_already_merged(range(47), 100, 47))
+        self.assertTrue(is_already_merged(range(100, 147), 100, 47))
+        self.assertTrue(is_already_merged(range(147), 100, 47))
+        # Edge cases: empty / non-positive offset
+        self.assertFalse(is_already_merged([], 47, 100))
+        self.assertFalse(is_already_merged(range(47), 0, 47))
 
     def test_standard_load_inject_reload_uninject_roundtrip(self):
         with tempfile.TemporaryDirectory() as tmp:

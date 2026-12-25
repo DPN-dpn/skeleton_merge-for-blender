@@ -26,6 +26,21 @@ def build_merge_remap(bone_count: int, bone_offset: int) -> Dict[int, int]:
     return {i: i + bone_offset for i in range(max(0, int(bone_count)))}
 
 
+def is_already_merged(bone_indices: Iterable[int], bone_offset: int, bone_count: int) -> bool:
+    """Return True if a part's bone indices are already in merged space.
+
+    When `bone_count > bone_offset` (e.g. Lower 47 -> Upper 100), the local range
+    [0, count) overlaps the merged range [offset, offset + count), so a single
+    index `>= bone_offset` does not prove that the object was already shifted.
+    """
+    if bone_offset <= 0:
+        return False
+    indices = list(bone_indices)
+    if not indices:
+        return False
+    return max(indices) >= max(bone_offset, bone_count) or min(indices) >= bone_offset
+
+
 def build_unmerge_remap(part: PartConfig) -> Dict[int, int]:
     """Map merged bone indices belonging to `part` back to local [0, bone_count)."""
     return {
