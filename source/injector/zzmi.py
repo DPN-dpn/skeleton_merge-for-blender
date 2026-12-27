@@ -261,7 +261,7 @@ class ZZMIGameAdapter(GameAdapter):
 
         # 1. Constants section
         const_sec = find_section(sections, "Constants")
-        const_lines = self._build_constants_lines(skinned_parts)
+        const_lines = self._build_constants_lines(active_parts, skinned_parts)
         if const_sec is not None:
             section_replacements[const_sec.start_line] = const_sec.lines + const_lines
 
@@ -280,7 +280,7 @@ class ZZMIGameAdapter(GameAdapter):
             bsec = find_section(sections, part.blend_section) if part.blend_section else None
             if bsec is not None:
                 section_replacements[bsec.start_line] = self._transform_blend_section(
-                    bsec, part, skinned_parts
+                    bsec, part, active_parts, skinned_parts
                 )
             else:
                 synthetic_capture_parts.append(part)
@@ -368,15 +368,21 @@ class ZZMIGameAdapter(GameAdapter):
         write_ini_text(ini_file, clean_text)
         return f"스켈레톤 병합 주입 블록을 제거하고 원본 INI로 복원했습니다: {ini_file.name}"
 
-    def _build_constants_lines(self, active_parts: List[PartConfig]) -> List[str]:
+    def _build_constants_lines(
+        self,
+        active_parts: List[PartConfig],
+        skinned_parts: List[PartConfig],
+    ) -> List[str]:
         out = [
             "; >>> SKELETON_MERGE_CONSTANTS_BEGIN",
             "global $sm_merged = 0",
             "global $sm_dispatch = 0",
             "global $sm_reset_pending = 1",
         ]
-        for p in active_parts:
+        for p in skinned_parts:
             out.append(f"global $sm_skinned_{p.safe_id.lower()} = 0")
+        for p in active_parts:
+            out.append(f"global $sm_captured_{p.safe_id.lower()} = 0")
         out.append("; <<< SKELETON_MERGE_CONSTANTS_END")
         return out
 
@@ -385,22 +391,29 @@ class ZZMIGameAdapter(GameAdapter):
         sec: IniSection,
         part: PartConfig,
         active_parts: List[PartConfig],
+        skinned_parts: List[PartConfig],
     ) -> List[str]:
         out: List[str] = []
         in_draw1 = False
         injected_capture = False
 
+        cap_var = f"$sm_captured_{part.safe_id.lower()}"
         capture_lines = [
             f"\t{INLINE_BEGIN}",
             "\tif $sm_reset_pending",
             "\t\t$sm_merged = 0",
         ]
+        for sp in skinned_parts:
+            capture_lines.append(f"\t\t$sm_skinned_{sp.safe_id.lower()} = 0")
         for ap in active_parts:
-            capture_lines.append(f"\t\t$sm_skinned_{ap.safe_id.lower()} = 0")
+            capture_lines.append(f"\t\t$sm_captured_{ap.safe_id.lower()} = 0")
         capture_lines.extend([
             "\t\t$sm_reset_pending = 0",
             "\tendif",
-            f"\tResourceSkelMergeVST_{part.safe_id} = copy vs-t0",
+            f"\tif !{cap_var}",
+            f"\t\tResourceSkelMergeVST_{part.safe_id} = copy vs-t0",
+            f"\t\t{cap_var} = 1",
+            "\tendif",
             f"\t{INLINE_END}",
         ])
 
@@ -544,6 +557,8 @@ class ZZMIGameAdapter(GameAdapter):
             lines.append("global $sm_reset_pending = 1")
             for p in skinned_parts:
                 lines.append(f"global $sm_skinned_{p.safe_id.lower()} = 0")
+            for p in active_parts:
+                lines.append(f"global $sm_captured_{p.safe_id.lower()} = 0")
             lines.append("")
 
         if need_present:
@@ -553,6 +568,7 @@ class ZZMIGameAdapter(GameAdapter):
 
         # Capture-only overrides for empty parts omitted by XXMI Tools (e.g. 100% body in Lower)
         for part in synthetic_capture_parts:
+            cap_var = f"$sm_captured_{part.safe_id.lower()}"
             lines.extend([
                 f"[TextureOverrideSkelMergeCapture_{part.safe_id}]",
                 f"hash = {part.blend_hash}",
@@ -562,10 +578,15 @@ class ZZMIGameAdapter(GameAdapter):
             ])
             for sp in skinned_parts:
                 lines.append(f"\t\t$sm_skinned_{sp.safe_id.lower()} = 0")
+            for ap in active_parts:
+                lines.append(f"\t\t$sm_captured_{ap.safe_id.lower()} = 0")
             lines.extend([
                 "\t\t$sm_reset_pending = 0",
                 "\tendif",
-                f"\tResourceSkelMergeVST_{part.safe_id} = copy vs-t0",
+                f"\tif !{cap_var}",
+                f"\t\tResourceSkelMergeVST_{part.safe_id} = copy vs-t0",
+                f"\t\t{cap_var} = 1",
+                "\tendif",
                 "endif",
                 "",
             ])

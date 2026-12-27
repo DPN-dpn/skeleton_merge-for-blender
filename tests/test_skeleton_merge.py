@@ -623,6 +623,10 @@ filename = CharBodyBlend.buf
             out = read_ini_text(ini_path)
             self.assertIn("[TextureOverrideSkelMergeCapture_CharLegs]", out)
             self.assertIn("hash = deadbeef", out)
+            self.assertIn("global $sm_captured_charbody = 0", out)
+            self.assertIn("global $sm_captured_charlegs = 0", out)
+            self.assertIn("if !$sm_captured_charbody", out)
+            self.assertIn("if !$sm_captured_charlegs", out)
             # Vanilla Legs IB must now have `handling = skip` injected
             legs_ib_block = out.split("[TextureOverrideCharLegsA]")[1].split("[TextureOverrideCharBodyA]")[0]
             self.assertIn("handling = skip", legs_ib_block)
